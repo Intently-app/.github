@@ -1,0 +1,76 @@
+# Reusable: keep an issue on the org Hub and its Stage in step (Intently-app/tracker#417).
+#
+# Every issue repo calls it on issue events, with `secrets: inherit` (org secrets HUB_APP_ID and HUB_APP_PRIVATE_KEY,
+# the GitHub App made by tracker's scripts/create_hub_app.py):
+#   on: {issues: {types: [opened, reopened, closed, labeled, transferred]}}
+#   jobs: {hub: {uses: Intently-app/.github/.github/workflows/hub-issue.yml@main, secrets: inherit}}
+#
+#   opened, transferred  -> on the Hub; Stage Todo if it has none
+#   reopened             -> on the Hub; Stage Todo if it was Done or empty
+#   closed (completed)   -> Stage Done (closed as not planned: left as it is)
+#   labeled agent:ready  -> on the Hub; a comment acknowledging it
+# Chores and digests (labels chore, digest, metrics-digest) are left alone. Logs name only repo#number.
+name: Hub issue
+on:
+  workflow_call:
+    secrets:
+      HUB_APP_ID: {required: false}
+      HUB_APP_PRIVATE_KEY: {required: false}
+permissions: {}
+env:
+  HUB_PROJECT: "1"            # https://github.com/orgs/Intently-app/projects/1
+  STAGE_FIELD: "50815217"     # org issue field "Stage": Todo, In progress, Blocked, Done
+  API_VERSION: "2026-03-10"   # REST issue fields
+jobs:
+  hub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: {group: "hub-${{ github.repository }}-${{ github.event.issue.number }}", cancel-in-progress: false}
+    steps:
+      - name: App configured?
+        id: cfg
+        env: {ID: "${{ secrets.HUB_APP_ID }}"}
+        run: |
+          if [ -z "$ID" ]; then echo "::warning::HUB_APP_ID is not set (run tracker's scripts/create_hub_app.py); nothing done"; echo ok=false >> "$GITHUB_OUTPUT"; else echo ok=true >> "$GITHUB_OUTPUT"; fi
+      - name: App token
+        if: steps.cfg.outputs.ok == 'true'
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.HUB_APP_ID }}
+          private-key: ${{ secrets.HUB_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: Hub and Stage
+        if: steps.cfg.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          REASON: ${{ github.event.issue.state_reason }}
+          LABELS: ${{ join(github.event.issue.labels.*.name, ',') }}
+          URL: ${{ github.event.issue.html_url }}
+          N: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          case ",$LABELS," in *,chore,*|*,digest,*|*,metrics-digest,*) echo "$REPO#$N: a chore or digest; left alone"; exit 0 ;; esac
+          api() { gh api -H "X-GitHub-Api-Version: $API_VERSION" "$@"; }
+          stage() { api "repos/$REPO/issues/$N/issue-field-values" --jq ".[] | select(.issue_field_id == $STAGE_FIELD) | .single_select_option.name" 2>/dev/null || true; }
+          set_stage() {
+            printf '{"issue_field_values":[{"field_id":%s,"value":"%s"}]}' "$STAGE_FIELD" "$1" |
+              api -X POST "repos/$REPO/issues/$N/issue-field-values" --input - >/dev/null
+            echo "$REPO#$N: Stage $1"
+          }
+          on_hub() { gh project item-add "$HUB_PROJECT" --owner "$OWNER" --url "$URL" >/dev/null && echo "$REPO#$N: on the Hub"; }
+          case "$ACTION" in
+            opened|transferred) on_hub; [ -n "$(stage)" ] || set_stage Todo ;;
+            reopened) on_hub; s=$(stage); { [ -z "$s" ] || [ "$s" = Done ]; } && set_stage Todo || true ;;
+            closed) [ "$REASON" = completed ] && set_stage Done || echo "$REPO#$N: closed ($REASON); Stage left" ;;
+            labeled)
+              if [ "$LABEL" = agent:ready ]; then
+                on_hub
+                gh issue comment "$N" -R "$REPO" --body "Queued for an agent. In any agent CLI: \"work the hub queue\" (rules: [Intently-app/tracker AGENTS.md](https://github.com/Intently-app/tracker/blob/main/AGENTS.md))." >/dev/null
+                echo "$REPO#$N: agent:ready acknowledged"
+              fi ;;
+          esac
