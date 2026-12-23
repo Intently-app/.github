@@ -39,7 +39,9 @@ class VerifyGate(unittest.TestCase):
                 json.dump({"pr": {"body": body, "headRefOid": HEAD, "comments": list(comments)},
                            "issues": {"Intently-app/tracker#1": issue()} if issues is None else issues}, f)
             r = subprocess.run(["/bin/bash", SCRIPT], capture_output=True, text=True, env=dict(
-                os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], FAKE=fake, PR="5", REPO=repo, TRUSTED="Fa-d"))
+                os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], FAKE=fake, PR="5", REPO=repo, TRUSTED="Fa-d", GITHUB_OUTPUT=os.path.join(tmp, "out")))
+            with open(os.path.join(tmp, "out")) as f:
+                self.assertEqual(f.read(), f"head={HEAD}\n")
         self.assertIn(r.returncode, (0, 1), r.stderr)
         self.assertEqual(r.stderr, "HTTP 502\n" if "could not be read" in r.stdout else "")
         return r.returncode == 0, r.stdout
@@ -52,8 +54,8 @@ class VerifyGate(unittest.TestCase):
             "no description": dict(body=None),
             "a negated close": dict(body="This does not close Intently-app/tracker#1, and won’t fix #2."),
             "an issue that is closed already": dict(issues={"Intently-app/tracker#1": issue(state="CLOSED")}),
-            "a pull request's number": dict(issues={"Intently-app/tracker#1": {"__typename": "PullRequest"}}),
-            "a docs:auto chore": dict(issues={"Intently-app/tracker#1": issue(labels=["docs:auto"], body="")}),
+            "a docs:auto chore": dict(issues={"Intently-app/tracker#1": issue(labels=["docs:auto"])}),
+            "a long issue": dict(comments=[report()], issues={"Intently-app/tracker#1": issue(body="## Done when\n" + "- [ ] x\n" * 20000)}),
             "a chore of respite-docs": dict(body="Closes #7", repo="Intently-app/respite-docs",
                                            issues={"Intently-app/respite-docs#7": issue()}),
         }.items():
@@ -70,6 +72,12 @@ class VerifyGate(unittest.TestCase):
             "a PASS, then a FAIL": (dict(comments=[report(), report(verdict="FAIL")]), "says FAIL"),
             "a parent": (dict(comments=[report()], issues={one: issue(subs=["CLOSED", "OPEN"])}), "1 open sub-issue"),
             "no Done when": (dict(comments=[report()], issues={one: issue(body="later")}), "no 'Done when'"),
+            "a chore with open sub-issues": (dict(issues={one: issue(labels=["docs:auto"], subs=["OPEN"])}), "1 open sub-issue"),
+            "a chore with no Done when": (dict(issues={one: issue(labels=["docs:auto"], body="")}), "no 'Done when'"),
+            "a respite-docs chore with no Done when": (dict(body="Closes #7", repo="Intently-app/respite-docs",
+                issues={"Intently-app/respite-docs#7": issue(body="")}), "no 'Done when'"),
+            "a pull request's number": (dict(issues={one: {"__typename": "PullRequest"}}), "is a pull request"),
+            "a no-break space after the word": (dict(body="Closes\u00a0Intently-app/tracker#1"), "no verifier report"),
             "an issue that can't be read": (dict(comments=[report()], issues={}), "could not be read"),
             "one of two not verified": (dict(body=f"Closes {one}\nfixes #2", comments=[report()],
                                              issues={one: issue(), "Intently-app/intently#2": issue()}), "Intently-app/intently#2"),

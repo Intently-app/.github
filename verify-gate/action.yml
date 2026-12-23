@@ -6,10 +6,13 @@ inputs:
   pr: {description: "The pull request's number", required: true}
   token: {description: "Reads the pull request and the issues it closes, also in other repos", required: true}
   trusted: {description: "Login whose verifier reports count", default: Fa-d}
+outputs:
+  head: {description: "The commit that was checked, for `gh pr merge --match-head-commit`", value: "${{ steps.gate.outputs.head }}"}
 runs:
   using: composite
   steps:
-    - shell: bash
+    - id: gate
+      shell: bash
       run: bash "$GITHUB_ACTION_PATH/verify-gate.sh"
       env:
         GH_TOKEN: ${{ inputs.token }}

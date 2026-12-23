@@ -3,8 +3,10 @@
 #   - it has no open sub-issues (a parent closes with its last sub-issue);
 #   - it has a "Done when";
 #   - $TRUSTED's latest verifier report for exactly this head and this issue says PASS.
-# Pipeline chores (issues in respite-docs, or labelled docs:auto) need none of it. The rules and the reading of
-# "Closes" are those of respite-docs scripts/local-ci/lib.sh; its platform rule is not here. bash 3.2 (macOS) is enough.
+# Pipeline chores (issues in respite-docs, or labelled docs:auto) need the first two, not the report. The rules and the
+# reading of "Closes" are those of respite-docs scripts/local-ci/lib.sh; its platform rule is not here. The output
+# `head` is the commit these answers are for: merge with --match-head-commit, so nothing pushed since goes in with it.
+# bash 3.2 (macOS) is enough.
 set -euo pipefail
 
 fail=0
@@ -12,10 +14,11 @@ refuse() { echo "::error::$1"; fail=1; }
 
 pr=$(gh pr view "$PR" -R "$REPO" --json body,headRefOid,comments)
 head=$(jq -r .headRefOid <<<"$pr")
+if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "head=$head" >> "$GITHUB_OUTPUT"; fi
 # "does not close #3" and "won't fix #4" are not closes; a bare #n is an issue of this repo.
 refs=$(jq -r '.body // ""' <<<"$pr" |
   perl -CSD -Mutf8 -pe 's/(?:\b(?:not|never|no\s+longer)|n[\x{27}\x{2019}]t)\s+(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+[A-Za-z0-9._\/-]*#\d+//gi' |
-  perl -ne 'while (/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(Intently-app\/[A-Za-z0-9._-]+)?#(\d+)/gi) { print(($1 // $ENV{REPO}), " $2\n") }' |
+  perl -CSD -ne 'while (/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(Intently-app\/[A-Za-z0-9._-]+)?#(\d+)/gi) { print(($1 // $ENV{REPO}), " $2\n") }' |
   sort -u)
 [ -n "$refs" ] || { echo "The pull request closes no issue; nothing to verify."; exit 0; }
 
@@ -26,14 +29,14 @@ while read -r slug n; do
   ref="$slug#$n"
   issue=$(gh api graphql -F o="${slug%%/*}" -F r="${slug#*/}" -F n="$n" -f query="$query" --jq .data.repository.issueOrPullRequest) ||
     { refuse "$ref could not be read, so it is not known whether it may close"; continue; }
-  [ "$(jq -r .__typename <<<"$issue")" = Issue ] || { echo "$ref is a pull request, not an issue"; continue; }
+  [ "$(jq -r .__typename <<<"$issue")" = Issue ] || { refuse "$ref is a pull request, and the merge would close it"; continue; }
   [ "$(jq -r .state <<<"$issue")" = OPEN ] || { echo "$ref is already closed"; continue; }
+  open=$(jq '[.subIssues.nodes[] | select(.state == "OPEN")] | length' <<<"$issue")
+  [ "$open" = 0 ] || refuse "$ref has $open open sub-issue(s); a parent closes when its last sub-issue does"
+  jq -e '.body // "" | test("done when"; "i")' <<<"$issue" >/dev/null || refuse "$ref has no 'Done when'; add checkable criteria first"
   if [ "$slug" = Intently-app/respite-docs ] || jq -e '[.labels.nodes[].name] | index("docs:auto")' <<<"$issue" >/dev/null; then
     echo "$ref is a pipeline chore; no verifier needed"; continue
   fi
-  open=$(jq '[.subIssues.nodes[] | select(.state == "OPEN")] | length' <<<"$issue")
-  [ "$open" = 0 ] || refuse "$ref has $open open sub-issue(s); a parent closes when its last sub-issue does"
-  jq -r '.body // ""' <<<"$issue" | grep -qi 'done when' || refuse "$ref has no 'Done when'; add checkable criteria first"
   verdict=$(jq -r --arg h "$head" --arg i "$ref" --arg who "$TRUSTED" '
     [.comments[] | select(.author.login == $who) | .body // ""
      | scan("<!-- respite-verify v1 head=([0-9a-f]{40}) issue=([A-Za-z0-9._/-]+#[0-9]+) verdict=(PASS|FAIL) -->")
