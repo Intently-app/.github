@@ -41,7 +41,10 @@ class VerifyGate(unittest.TestCase):
             r = subprocess.run(["/bin/bash", SCRIPT], capture_output=True, text=True, env=dict(
                 os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], FAKE=fake, PR="5", REPO=repo, TRUSTED="Fa-d", GITHUB_OUTPUT=os.path.join(tmp, "out")))
             with open(os.path.join(tmp, "out")) as f:
-                self.assertEqual(f.read(), f"head={HEAD}\n")
+                said = dict(line.rstrip("\n").split("=", 1) for line in f)
+        self.assertEqual(said.pop("head"), HEAD)
+        self.issues = said.pop("issues", "")
+        self.assertTrue(r.returncode == 0 or not self.issues, "a refusal names nothing to close")
         self.assertIn(r.returncode, (0, 1), r.stderr)
         self.assertEqual(r.stderr, "HTTP 502\n" if "could not be read" in r.stdout else "")
         return r.returncode == 0, r.stdout
@@ -61,6 +64,14 @@ class VerifyGate(unittest.TestCase):
         }.items():
             ok, out = self.gate(**kw)
             self.assertTrue(ok, f"{name}: {out}")
+
+    def test_it_names_the_open_issues_the_merge_may_close(self):
+        issues = {"Intently-app/tracker#1": issue(), "Intently-app/tracker#2": issue(state="CLOSED"),
+                  "Intently-app/tracker#3": issue(), "Intently-app/tracker#4": issue(labels=["docs:auto"])}
+        ok, out = self.gate("Closes Intently-app/tracker#1, closes Intently-app/tracker#2\nCloses Intently-app/tracker#4\n"
+                            "This does not close Intently-app/tracker#3", [report()], issues)
+        self.assertTrue(ok, out)
+        self.assertEqual(self.issues, "Intently-app/tracker#1 Intently-app/tracker#4")
 
     def test_refuses(self):
         one = "Intently-app/tracker#1"

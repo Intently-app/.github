@@ -13,7 +13,8 @@ Shared GitHub settings for the Intently-app org.
     with: {pr: "${{ github.event.pull_request.number }}", token: "${{ secrets.RESPITE_PIPELINE_TOKEN || github.token }}"}
   ```
 
-  and merges with `--match-head-commit "${{ steps.verify.outputs.head }}"`, so nothing pushed since goes in unchecked.
+  It then merges with `--match-head-commit "${{ steps.verify.outputs.head }}"`, so nothing pushed since goes in
+  unchecked, and closes the issues in `steps.verify.outputs.issues`.
   Test it with `python3 test/verify_gate_test.py`.
 - `.github/workflows/hub-issue.yml`: a reusable workflow that keeps an issue on the org Hub and its Stage field in
   step. Every issue repo calls it (see the file's header). It runs as the org's GitHub App (org secrets

@@ -6,10 +6,11 @@
 # Pipeline chores (issues in respite-docs, or labelled docs:auto) need the first two, not the report. The rules and the
 # reading of "Closes" are those of respite-docs scripts/local-ci/lib.sh; its platform rule is not here. The output
 # `head` is the commit these answers are for: merge with --match-head-commit, so nothing pushed since goes in with it.
+# The output `issues` is what the merge may close: close those, and don't read the description a second time.
 # bash 3.2 (macOS) is enough.
 set -euo pipefail
 
-fail=0
+fail=0; may_close=""
 refuse() { echo "::error::$1"; fail=1; }
 
 pr=$(gh pr view "$PR" -R "$REPO" --json body,headRefOid,comments)
@@ -35,17 +36,18 @@ while read -r slug n; do
   [ "$open" = 0 ] || refuse "$ref has $open open sub-issue(s); a parent closes when its last sub-issue does"
   jq -e '.body // "" | test("done when"; "i")' <<<"$issue" >/dev/null || refuse "$ref has no 'Done when'; add checkable criteria first"
   if [ "$slug" = Intently-app/respite-docs ] || jq -e '[.labels.nodes[].name] | index("docs:auto")' <<<"$issue" >/dev/null; then
-    echo "$ref is a pipeline chore; no verifier needed"; continue
+    echo "$ref is a pipeline chore; no verifier needed"; may_close="$may_close $ref"; continue
   fi
   verdict=$(jq -r --arg h "$head" --arg i "$ref" --arg who "$TRUSTED" '
     [.comments[] | select(.author.login == $who) | .body // ""
      | scan("<!-- respite-verify v1 head=([0-9a-f]{40}) issue=([A-Za-z0-9._/-]+#[0-9]+) verdict=(PASS|FAIL) -->")
      | select(.[0] == $h and .[1] == $i) | .[2]] | last // "NONE"' <<<"$pr")
   case "$verdict" in
-    PASS) echo "$ref: verifier PASS for ${head:0:7}" ;;
+    PASS) echo "$ref: verifier PASS for ${head:0:7}"; may_close="$may_close $ref" ;;
     FAIL) refuse "the verifier's latest report for $ref on ${head:0:7} says FAIL" ;;
     *) refuse "no verifier report for $ref on ${head:0:7}. Run the verifier, then add the auto:merge label again" ;;
   esac
 done <<<"$refs"
+if [ "$fail" = 0 ] && [ -n "${GITHUB_OUTPUT:-}" ]; then echo "issues=${may_close# }" >> "$GITHUB_OUTPUT"; fi
 [ "$fail" = 0 ] || echo "Not merged. Write \"Part of\" or \"Refs\" for an issue this pull request does not finish. Rules: Intently-app/tracker runbooks/done-and-verify.md"
 exit "$fail"
