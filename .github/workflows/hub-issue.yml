@@ -5,10 +5,13 @@
 #   on: {issues: {types: [opened, reopened, closed, labeled, transferred]}}
 #   jobs: {hub: {uses: Intently-app/.github/.github/workflows/hub-issue.yml@main, secrets: inherit}}
 #
-#   opened, transferred  -> on the Hub; Stage Todo if it has none
-#   reopened             -> on the Hub; Stage Todo if it was Done or empty
-#   closed (completed)   -> Stage Done (closed as not planned: left as it is)
-#   labeled agent:ready  -> on the Hub; a comment acknowledging it
+# What a run does depends on the issue as it is now, not on the event that started it:
+#   open               -> on the Hub; Stage Todo if it is empty or Done
+#   closed, completed  -> Stage Done (closed as not planned: left as it is)
+#   open, agent:ready  -> also one comment acknowledging it
+# Why: an issue created with three labels sends four events at once. The concurrency group below keeps one run going
+# and one waiting and cancels the rest, so the "opened" run was often lost, and the "labeled" runs that survived had
+# nothing to do: the issue never reached the Hub (six nights in December 2026). Now any survivor does all of it.
 # Chores and digests (labels chore, digest, metrics-digest) are left alone. Logs name only repo#number.
 name: Hub issue
 on:
@@ -44,33 +47,34 @@ jobs:
         if: steps.cfg.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          ACTION: ${{ github.event.action }}
-          LABEL: ${{ github.event.label.name }}
-          REASON: ${{ github.event.issue.state_reason }}
-          LABELS: ${{ join(github.event.issue.labels.*.name, ',') }}
           URL: ${{ github.event.issue.html_url }}
           N: ${{ github.event.issue.number }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          case ",$LABELS," in *,chore,*|*,digest,*|*,metrics-digest,*) echo "$REPO#$N: a chore or digest; left alone"; exit 0 ;; esac
           api() { gh api -H "X-GitHub-Api-Version: $API_VERSION" "$@"; }
-          stage() { api "repos/$REPO/issues/$N/issue-field-values" --jq ".[] | select(.issue_field_id == $STAGE_FIELD) | .single_select_option.name" 2>/dev/null || true; }
+          stage() { api "repos/$REPO/issues/$N/issue-field-values" --jq ".[] | select(.issue_field_id == $STAGE_FIELD) | .single_select_option.name"; }
           set_stage() {
             printf '{"issue_field_values":[{"field_id":%s,"value":"%s"}]}' "$STAGE_FIELD" "$1" |
               api -X POST "repos/$REPO/issues/$N/issue-field-values" --input - >/dev/null
             echo "$REPO#$N: Stage $1"
           }
           on_hub() { gh project item-add "$HUB_PROJECT" --owner "$OWNER" --url "$URL" >/dev/null && echo "$REPO#$N: on the Hub"; }
-          case "$ACTION" in
-            opened|transferred) on_hub; [ -n "$(stage)" ] || set_stage Todo ;;
-            reopened) on_hub; s=$(stage); { [ -z "$s" ] || [ "$s" = Done ]; } && set_stage Todo || true ;;
-            closed) [ "$REASON" = completed ] && set_stage Done || echo "$REPO#$N: closed ($REASON); Stage left" ;;
-            labeled)
-              if [ "$LABEL" = agent:ready ]; then
-                on_hub
-                gh issue comment "$N" -R "$REPO" --body "Queued for an agent. In any agent CLI: \"work the hub queue\" (rules: [Intently-app/tracker AGENTS.md](https://github.com/Intently-app/tracker/blob/main/AGENTS.md))." >/dev/null
-                echo "$REPO#$N: agent:ready acknowledged"
-              fi ;;
+          IFS='|' read -r STATE REASON LABELS < <(api "repos/$REPO/issues/$N" --jq '[.state, (.state_reason // ""), ([.labels[].name] | join(","))] | join("|")') || true
+          [ -n "$STATE" ] || { echo "::error::$REPO#$N could not be read"; exit 1; }
+          case ",$LABELS," in *,chore,*|*,digest,*|*,metrics-digest,*) echo "$REPO#$N: a chore or digest; left alone"; exit 0 ;; esac
+          if [ "$STATE" = closed ]; then
+            if [ "$REASON" = completed ]; then set_stage Done; else echo "$REPO#$N: closed ($REASON); Stage left"; fi
+            exit 0
+          fi
+          on_hub
+          NOW=$(stage)   # a failed read stops the run here: it must never look like an empty Stage
+          case "$NOW" in ""|null|Done) set_stage Todo ;; esac
+          case ",$LABELS," in *,agent:ready,*)
+            ACKED=$(api "repos/$REPO/issues/$N/comments" --paginate --jq '.[] | select(.body | startswith("Queued for an agent.")) | .id')
+            if [ -z "$ACKED" ]; then
+              gh issue comment "$N" -R "$REPO" --body "Queued for an agent. In any agent CLI: \"work the hub queue\" (rules: [Intently-app/tracker AGENTS.md](https://github.com/Intently-app/tracker/blob/main/AGENTS.md))." >/dev/null
+              echo "$REPO#$N: agent:ready acknowledged"
+            fi ;;
           esac
