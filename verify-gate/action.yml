@@ -1,0 +1,22 @@
+# Refuses a merge that would close an issue nobody has verified (Intently-app/tracker#283). The merge job of each code
+# repo's ci.yml runs it just before `gh pr merge`; respite-docs scripts/local-ci/gate.sh has the same rules on the Mac.
+name: Verify gate
+description: Fails unless every open issue the pull request closes may close, with the verifier's PASS for this head
+inputs:
+  pr: {description: "The pull request's number", required: true}
+  token: {description: "Reads the pull request and the issues it closes, also in other repos", required: true}
+  trusted: {description: "Login whose verifier reports count", default: Fa-d}
+outputs:
+  head: {description: "The commit that was checked, for `gh pr merge --match-head-commit`", value: "${{ steps.gate.outputs.head }}"}
+  issues: {description: "The open issues it may close, as owner/repo#n separated by spaces", value: "${{ steps.gate.outputs.issues }}"}
+runs:
+  using: composite
+  steps:
+    - id: gate
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/verify-gate.sh"
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PR: ${{ inputs.pr }}
+        TRUSTED: ${{ inputs.trusted }}
+        REPO: ${{ github.repository }}
